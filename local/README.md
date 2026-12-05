@@ -9,6 +9,7 @@ stop_studio.bat             stop both
 NInfer Studio*.bat          desktop-friendly variants of the same launcher
 studio_foreground.py        runs the UI in the foreground (no window juggling)
 local/sync-upstream.bat     pull upstream, keep ours
+local/test_engine_ownership.py  offline test: engine stop/start during a model load
 ```
 
 Upstream (`ashalliants/ninfer-3090`) has no `webui/`, no `local/` and no `NInfer Studio*.bat`,

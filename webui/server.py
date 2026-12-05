@@ -374,6 +374,47 @@ def engine_pid():
     return pids_on_port(UPSTREAM_PORT)
 
 
+def process_image(pid):
+    """Exe file name owning a PID, or "" when the PID is gone. tasklist, no psutil dependency."""
+    if not str(pid).isdigit():
+        return ""
+    try:
+        res = subprocess.run(
+            ["tasklist", "/FI", "PID eq %s" % pid, "/FO", "CSV", "/NH"],
+            capture_output=True, text=True, timeout=10,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    rows = [r for r in res.stdout.splitlines() if r.strip()]
+    if not rows:
+        return ""
+    name = rows[0].split(",")[0].strip().strip('"')
+    return name if name and not name.startswith("INFO:") else ""
+
+
+def marker_pid():
+    """PID of the engine the Studio spawned, even while it is still loading and holds no port.
+
+    engine_pid() only sees a listening socket, so during the ~10 s model load - the exact window in
+    which a stop is wanted - the Studio used to report "killed: []" and the engine kept the GPU.
+    The marker file names the PID from the moment of spawn; it only counts while that PID still runs
+    the same executable, so a recycled PID is ignored.
+    """
+    try:
+        with open(ENGINE_MARKER, "r", encoding="utf-8") as handle:
+            marker = json.load(handle)
+    except (OSError, ValueError):
+        return None
+    if not isinstance(marker, dict):
+        return None
+    pid = str(marker.get("pid") or "")
+    expected = os.path.basename(str(marker.get("exe") or ENGINE_EXE or "")).lower()
+    image = process_image(pid).lower()
+    return pid if pid.isdigit() and expected and image == expected else None
+
+
+
 # ── engine-wide request history (Live tab) ────────────────────────────────────────────────────
 # Source of truth is the engine's own JSONL log, not the browser: that is what makes requests from
 # Hermes or any other OpenAI client appear next to the Studio's own.
@@ -467,7 +508,7 @@ def _engine_launched_by_studio():
     except (OSError, ValueError):
         marker = None
     if isinstance(marker, dict) and marker.get("request_log") == REQUEST_LOG:
-        live = str(marker.get("pid")) in engine_pid()
+        live = str(marker.get("pid")) in engine_pid() or marker_pid() is not None
     _live_cache.update(at=now, live=live)
     return live
 
@@ -530,6 +571,10 @@ def start_engine():
     live = engine_pid()
     if live:
         return {"ok": True, "already": True, "pids": live}
+    loading = marker_pid()
+    if loading:
+        # a second spawn here would load the same artifact twice and exhaust the 24 GB card
+        return {"ok": True, "already": True, "loading": True, "pids": [loading]}
     if not ENGINE_EXE:
         return {"ok": False, "error": "ninfer-serve.exe not found under dist/"}
     if not MODEL_PATH:
@@ -548,7 +593,7 @@ def start_engine():
     # engine now listening was started some other way and never got --request-log-jsonl
     try:
         with open(ENGINE_MARKER, "w", encoding="utf-8") as handle:
-            json.dump({"pid": proc.pid, "request_log": REQUEST_LOG,
+            json.dump({"pid": proc.pid, "exe": ENGINE_EXE, "request_log": REQUEST_LOG,
                        "started_unix": time.time()}, handle, ensure_ascii=False)
     except OSError:
         pass
@@ -558,6 +603,9 @@ def start_engine():
 
 def stop_engine():
     live = engine_pid()
+    spawned = marker_pid()
+    if spawned and spawned not in live:
+        live = live + [spawned]          # still loading: no port yet, but the PID is ours to end
     if not live:
         return {"ok": True, "killed": []}
     for pid in live:
