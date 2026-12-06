@@ -33,6 +33,35 @@ UPSTREAM_PORT = int(urllib.parse.urlparse(UPSTREAM).port or 8082)
 
 LOGS_DIR = os.path.join(PROJECT, "logs")
 MODELS_DIR = os.path.join(PROJECT, "models")
+#  The shared checkpoint store every engine on this box reads (see F:\Projects\Models\README.md).
+#  NINFER_MODELS_DIR wins when set (";"-separated), so the Studio follows the store, not a copy of it.
+SHARED_MODELS_DIR = os.environ.get("NINFER_MODELS_DIR") or r"F:\Projects\Models"
+
+
+def model_dirs():
+    """Folders scanned for .ninfer artifacts, in priority order."""
+    raw = os.environ.get("NINFER_MODELS_DIR")
+    if raw:
+        return [p for p in raw.split(";") if p.strip()]
+    return [MODELS_DIR, SHARED_MODELS_DIR]
+
+
+def ninfer_files():
+    """Every .ninfer artifact in those folders, largest first."""
+    found = []
+    for root in model_dirs():
+        if not os.path.isdir(root):
+            continue
+        for base, _dirs, names in os.walk(root):
+            for name in names:
+                if name.lower().endswith(".ninfer"):
+                    path = os.path.join(base, name)
+                    if os.path.isfile(path):
+                        found.append(path)
+    found.sort(key=os.path.getsize, reverse=True)
+    return found
+
+
 ENGINE_LOG = os.path.join(LOGS_DIR, "engine.log")
 UI_LOG = os.path.join(LOGS_DIR, "ui.log")
 
@@ -93,10 +122,12 @@ def _find_model():
     if env and os.path.isfile(env):
         return env
     for name in ("Swift-1.5-Qwen3.8-27b.ninfer", "qwen3_8_27b.ninfer"):
-        path = os.path.join(MODELS_DIR, name)
-        if os.path.isfile(path):
-            return path
-    return None
+        for root in model_dirs():
+            path = os.path.join(root, name)
+            if os.path.isfile(path):
+                return path
+    files = ninfer_files()
+    return files[0] if files else None
 
 
 ENGINE_EXE = _find_engine()
@@ -625,13 +656,11 @@ def model_action(action):
 
 def artifacts():
     rows, total = [], 0
-    if os.path.isdir(MODELS_DIR):
-        for name in os.listdir(MODELS_DIR):
-            path = os.path.join(MODELS_DIR, name)
-            if os.path.isfile(path) and name.endswith(".ninfer"):
-                st = os.stat(path)
-                rows.append({"name": name, "bytes": st.st_size, "mtime": int(st.st_mtime)})
-                total += st.st_size
+    for path in ninfer_files():
+        st = os.stat(path)
+        rows.append({"name": os.path.basename(path), "path": path,
+                     "bytes": st.st_size, "mtime": int(st.st_mtime)})
+        total += st.st_size
     rows.sort(key=lambda r: -r["bytes"])
     try:
         du = shutil.disk_usage(PROJECT)
