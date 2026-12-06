@@ -45,6 +45,16 @@ git push origin master
 git push --force-with-lease origin icarus
 ```
 
+## Picking a model
+
+`F:\Projects\Models\START-MODEL.bat` (or `START-NINFER.bat`) lists every `.ninfer` artifact it can
+find under `ninfer-3090\models` and `F:\Projects\Models`, and starts `start_studio.bat` with
+`NINFER_MODEL` set: `webui\server.py` reads that variable before its built-in two names, and
+`launcher.py` reuses the same constant, so the engine and the Studio always agree.
+
+`models\` is empty right now — the 3090 box keeps GGUF checkpoints, which this engine cannot serve.
+Keep the `.ninfer` artifacts here (not on a network drive) when you want the menu to list them.
+
 ## Engine binaries
 
 `dist/` holds downloaded `ninfer` release builds and is git-ignored. A source update does not
